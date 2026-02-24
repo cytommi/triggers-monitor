@@ -25,21 +25,47 @@
         "location": "subreddit",
         "forUserType": "moderator",
         "endpoint": "/internal/menu/post-create"
-      },
-      {
-        "label": "Example form",
-        "description": "Show a simple form",
-        "location": "subreddit",
-        "forUserType": "moderator",
-        "endpoint": "/internal/menu/example-form"
       }
     ]
   },
-  "forms": {
-    "exampleForm": "/internal/form/example-submit"
-  },
   "triggers": {
-    "onAppInstall": "/internal/triggers/on-app-install"
+    "onAppInstall": "/internal/triggers/on-app-install",
+    "onAppUpgrade": "/internal/triggers/on-app-upgrade",
+    "onAutomoderatorFilterComment": "/internal/triggers/on-automod-filter-comment",
+    "onAutomoderatorFilterPost": "/internal/triggers/on-automod-filter-post",
+    "onCommentCreate": "/internal/triggers/on-comment-create",
+    "onCommentDelete": "/internal/triggers/on-comment-delete",
+    "onCommentReport": "/internal/triggers/on-comment-report",
+    "onCommentSubmit": "/internal/triggers/on-comment-submit",
+    "onCommentUpdate": "/internal/triggers/on-comment-update",
+    "onModAction": "/internal/triggers/on-mod-action",
+    "onModMail": "/internal/triggers/on-mod-mail",
+    "onPostCreate": "/internal/triggers/on-post-create",
+    "onPostDelete": "/internal/triggers/on-post-delete",
+    "onPostFlairUpdate": "/internal/triggers/on-post-flair-update",
+    "onPostNsfwUpdate": "/internal/triggers/on-post-nsfw-update",
+    "onPostReport": "/internal/triggers/on-post-report",
+    "onPostSpoilerUpdate": "/internal/triggers/on-post-spoiler-update",
+    "onPostSubmit": "/internal/triggers/on-post-submit",
+    "onPostUpdate": "/internal/triggers/on-post-update"
+  },
+  "scheduler": {
+    "tasks": {
+      "probe-triggers": {
+        "endpoint": "/internal/scheduler/probe-triggers",
+        "cron": "*/1 * * * *"
+      },
+      "probe-cleanup": {
+        "endpoint": "/internal/scheduler/probe-cleanup"
+      },
+      "probe-clear-synthetic": {
+        "endpoint": "/internal/scheduler/probe-clear-synthetic"
+      },
+      "metrics-retention": {
+        "endpoint": "/internal/scheduler/metrics-retention",
+        "cron": "0 3 * * *"
+      }
+    }
   },
   "scripts": {
     "dev": "vite build --watch",
