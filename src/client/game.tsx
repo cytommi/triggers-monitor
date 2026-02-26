@@ -9,6 +9,7 @@ import {
   YAxis,
   CartesianGrid,
   Tooltip,
+  Legend,
   ResponsiveContainer,
 } from 'recharts';
 import { useMetricsSummary, useTimeseries, useProbes, useSloReport } from './hooks/useMetrics';
@@ -191,6 +192,18 @@ function StatsTable({
   );
 }
 
+/** Percentile with linear interpolation so p90 and p99 differ even with few samples. */
+function percentileAt(sorted: number[], p: number): number | null {
+  if (sorted.length === 0) return null;
+  const n = sorted.length;
+  const pos = p * (n - 1);
+  const i0 = Math.max(0, Math.floor(pos));
+  const i1 = Math.min(n - 1, i0 + 1);
+  if (i0 === i1) return sorted[i0];
+  const frac = pos - i0;
+  return sorted[i0] + frac * (sorted[i1] - sorted[i0]);
+}
+
 function TimeseriesChart({
   triggerType,
   windowMs,
@@ -202,15 +215,37 @@ function TimeseriesChart({
 
   const chartData = useMemo(() => {
     if (!data) return [];
-    return data.records
-      .filter((r) => r.dispatchLatencyMs !== null)
-      .map((r) => ({
-        time: r.timestamp,
-        timeLabel: formatTime(r.timestamp),
-        latency: r.dispatchLatencyMs,
-        synthetic: r.isSynthetic,
-      }));
-  }, [data]);
+    const records = data.records.filter((r) => r.dispatchLatencyMs !== null) as {
+      timestamp: number;
+      dispatchLatencyMs: number;
+    }[];
+    if (records.length === 0) return [];
+    // Use at least 5-minute buckets so multiple probe events fall in each bucket (probe runs ~1/min).
+    // Then p50, p90, p99 can differ; with 1-min buckets we'd have 1 value per bucket and all percentiles identical.
+    const bucketMs = Math.max(5 * 60_000, Math.floor(windowMs / 24));
+    const buckets = new Map<number, number[]>();
+    for (const r of records) {
+      const start = Math.floor(r.timestamp / bucketMs) * bucketMs;
+      let arr = buckets.get(start);
+      if (!arr) {
+        arr = [];
+        buckets.set(start, arr);
+      }
+      arr.push(r.dispatchLatencyMs);
+    }
+    const sortedStarts = Array.from(buckets.keys()).sort((a, b) => a - b);
+    return sortedStarts.map((start) => {
+      const latencies = buckets.get(start)!;
+      const sorted = [...latencies].sort((a, b) => a - b);
+      return {
+        time: start,
+        timeLabel: formatTime(start),
+        p50: percentileAt(sorted, 0.5),
+        p90: percentileAt(sorted, 0.9),
+        p99: percentileAt(sorted, 0.99),
+      };
+    });
+  }, [data, windowMs]);
 
   if (loading) {
     return (
@@ -223,7 +258,7 @@ function TimeseriesChart({
   if (chartData.length === 0) {
     return (
       <div className="flex items-center justify-center h-64 text-gray-400">
-        No dispatch latency data for {triggerType}
+        No delivery latency data for {triggerType}
       </div>
     );
   }
@@ -249,17 +284,26 @@ function TimeseriesChart({
             fontSize: '12px',
           }}
           labelStyle={{ color: '#D1D5DB' }}
-          formatter={(value) => [value != null ? `${value}ms` : '--', 'Dispatch Latency']}
+          content={({ active, payload, label }) => {
+            if (!active || !payload?.length || !label) return null;
+            return (
+              <div className="bg-gray-800 border border-gray-600 rounded-lg px-3 py-2 text-xs shadow-lg">
+                <div className="text-gray-300 mb-1">{label}</div>
+                <div className="flex flex-col gap-0.5">
+                  {payload.map((entry) => (
+                    <span key={entry.dataKey} style={{ color: entry.color }}>
+                      {entry.name}: {entry.value != null ? `${entry.value}ms` : '--'}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            );
+          }}
         />
-        <Line
-          type="monotone"
-          dataKey="latency"
-          stroke="#3B82F6"
-          strokeWidth={1.5}
-          dot={false}
-          name="Dispatch Latency"
-          connectNulls
-        />
+        <Legend wrapperStyle={{ fontSize: '10px' }} />
+        <Line type="monotone" dataKey="p50" stroke="#22c55e" strokeWidth={1.5} dot={false} name="p50" connectNulls />
+        <Line type="monotone" dataKey="p90" stroke="#eab308" strokeWidth={1.5} dot={false} name="p90" connectNulls />
+        <Line type="monotone" dataKey="p99" stroke="#ef4444" strokeWidth={1.5} dot={false} name="p99" connectNulls />
       </LineChart>
     </ResponsiveContainer>
   );
@@ -317,7 +361,7 @@ function ProbesPanel({ windowMs }: { windowMs: number }) {
             fontSize: '12px',
           }}
           labelStyle={{ color: '#D1D5DB' }}
-          formatter={(value) => [value != null ? `${value}ms` : '--', 'Dispatch Latency']}
+          formatter={(value) => [value != null ? `${value}ms` : '--', 'Delivery Latency']}
         />
         <Line
           type="monotone"
@@ -325,7 +369,7 @@ function ProbesPanel({ windowMs }: { windowMs: number }) {
           stroke="#F59E0B"
           strokeWidth={2}
           dot={{ r: 3, fill: '#F59E0B' }}
-          name="Dispatch Latency"
+          name="Delivery Latency"
           connectNulls
         />
       </LineChart>
@@ -437,22 +481,24 @@ function SloPanel({ windowMs, refreshSignal }: { windowMs: number; refreshSignal
               ? `${data.delivery.currentRate.toFixed(2)}%`
               : '--'}
           </span>
-          <span className="text-xs text-gray-400 dark:text-gray-500">delivery rate</span>
+          <span className="text-xs text-gray-400 dark:text-gray-500">at-least-once delivery</span>
         </div>
         <div className="text-xs text-gray-500 dark:text-gray-400">
-          Target: {data.delivery.target}
+          Target: {data.delivery.target} — % of expected events delivered at least once (duplicates ignored)
         </div>
         {data.delivery.perTrigger.length > 0 && (
           <div className="mt-2 pt-2 border-t border-gray-200 dark:border-gray-700">
             <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 max-h-32 overflow-y-auto">
               {[...data.delivery.perTrigger]
                 .sort((a, b) => {
-                  const rateA = a.expectedCount > 0 ? a.receivedCount / a.expectedCount : 0;
-                  const rateB = b.expectedCount > 0 ? b.receivedCount / b.expectedCount : 0;
+                  const rateA = a.expectedCount > 0 ? (a.uniqueReceivedCount ?? a.receivedCount) / a.expectedCount : 0;
+                  const rateB = b.expectedCount > 0 ? (b.uniqueReceivedCount ?? b.receivedCount) / b.expectedCount : 0;
                   return rateA - rateB;
                 })
                 .map((t) => {
-                  const met = t.expectedCount === 0 || t.receivedCount >= t.expectedCount;
+                  const unique = t.uniqueReceivedCount ?? t.receivedCount;
+                  const met = t.expectedCount === 0 || unique >= t.expectedCount;
+                  const dup = (t.duplicateCount ?? 0) > 0;
                   return (
                     <div key={t.triggerType} className="flex items-center justify-between text-[10px] font-mono">
                       <span className="text-gray-600 dark:text-gray-300 truncate">
@@ -460,16 +506,26 @@ function SloPanel({ windowMs, refreshSignal }: { windowMs: number; refreshSignal
                       </span>
                       <span className={met ? 'text-green-600 dark:text-green-400' : 'text-red-500 dark:text-red-400'}>
                         {t.receivedCount}/{t.expectedCount}
+                        {dup && (
+                          <span className="text-amber-600 dark:text-amber-400 ml-0.5" title="Duplicate deliveries">
+                            ({t.duplicateCount} dup)
+                          </span>
+                        )}
                       </span>
                     </div>
                   );
                 })}
             </div>
             <div className="mt-1 text-[10px] text-gray-500 dark:text-gray-400">
-              {data.delivery.receivedCount}/{data.delivery.expectedCount} total synthetic events
+              {data.delivery.uniqueReceivedCount ?? data.delivery.receivedCount}/{data.delivery.expectedCount} unique
+              {(data.delivery.duplicateCount ?? 0) > 0 && (
+                <span className="text-amber-600 dark:text-amber-400 ml-1">
+                  ({data.delivery.receivedCount} received, {data.delivery.duplicateCount} duplicate deliveries)
+                </span>
+              )}
             </div>
             <p className="mt-1 text-[10px] text-gray-400 dark:text-gray-500">
-              Delivery counts only probe-generated events. The overview table shows all events (including real deletions in the subreddit), so delete counts there can be higher.
+              SLO uses at-least-once: each expected event counts as delivered if we got it at least once. Duplicate deliveries of the same event do not reduce the rate. The overview table shows all events (including real activity).
             </p>
           </div>
         )}
@@ -679,7 +735,7 @@ export const App = () => {
             {selectedTrigger && (
               <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-4">
                 <h2 className="text-sm font-semibold mb-3">
-                  Dispatch Latency: <span className="font-mono text-blue-600 dark:text-blue-400">{selectedTrigger}</span>
+                  Delivery Latency: <span className="font-mono text-blue-600 dark:text-blue-400">{selectedTrigger}</span>
                 </h2>
                 <TimeseriesChart triggerType={selectedTrigger} windowMs={windowMs} />
               </div>
@@ -688,7 +744,7 @@ export const App = () => {
             {!selectedTrigger && (
               <div className="bg-white dark:bg-gray-800 rounded-lg border border-gray-200 dark:border-gray-700 p-4 flex items-center justify-center h-32">
                 <p className="text-sm text-gray-400 dark:text-gray-500">
-                  Select a trigger type above or from the table to view its dispatch latency
+                  Select a trigger type above or from the table to view its delivery latency
                 </p>
               </div>
             )}
@@ -714,7 +770,7 @@ export const App = () => {
             <h2 className="text-sm font-semibold mb-1">Synthetic Probe Latency</h2>
             <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
               Active probes run every minute. They create and clean up test posts/comments to
-              measure platform dispatch latency in isolation.
+              measure platform delivery latency in isolation.
             </p>
             <ProbesPanel windowMs={windowMs} />
           </div>

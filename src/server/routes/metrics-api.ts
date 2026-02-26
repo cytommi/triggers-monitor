@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { TRIGGER_TYPES } from '../../shared/metrics';
+import { TRIGGER_TYPES, PROBE_TRIGGER_TYPES } from '../../shared/metrics';
 import type {
   TriggerType,
   SloStatus,
@@ -101,19 +101,6 @@ metricsApi.get('/probes', async (c) => {
 
 const LATENCY_THRESHOLD_MS = 60_000;
 const DELIVERY_THRESHOLD_PERCENT = 99.99;
-const PROBE_TRIGGER_TYPES: TriggerType[] = [
-  'onPostSubmit',
-  'onPostCreate',
-  'onPostUpdate',
-  'onPostFlairUpdate',
-  'onPostReport',
-  'onPostDelete',
-  'onCommentSubmit',
-  'onCommentCreate',
-  'onCommentUpdate',
-  'onCommentReport',
-  'onCommentDelete',
-];
 
 metricsApi.get('/slo', async (c) => {
   const windowMs = Number(c.req.query('window')) || DEFAULT_WINDOW;
@@ -156,21 +143,47 @@ metricsApi.get('/slo', async (c) => {
     latencyStatus = aggregateP99 !== null && aggregateP99 < LATENCY_THRESHOLD_MS ? 'met' : 'breached';
   }
 
+  /** Count unique deliveries by (triggerType, entityId); same entityId delivered twice = duplicate. */
+  function uniqueSyntheticCount(records: { entityId?: string | null }[]): number {
+    const withId = records.filter((r) => r.entityId != null && r.entityId !== '');
+    const withoutId = records.filter((r) => r.entityId == null || r.entityId === '');
+    const uniqueIds = new Set(withId.map((r) => r.entityId!));
+    return uniqueIds.size + withoutId.length;
+  }
+
   const deliveryPerTrigger = PROBE_TRIGGER_TYPES.map((triggerType) => {
     const match = allRecords.find((r) => r.triggerType === triggerType);
-    const receivedCount = match
-      ? match.records.filter((r) => r.isSynthetic).length
-      : 0;
+    const syntheticRecords = match ? match.records.filter((r) => r.isSynthetic) : [];
+    const receivedCount = syntheticRecords.length;
+    const uniqueReceivedCount = uniqueSyntheticCount(syntheticRecords);
+    const duplicateCount = receivedCount - uniqueReceivedCount;
     const expectedCount = expectedByTrigger[triggerType] ?? 0;
-    return { triggerType, receivedCount, expectedCount };
+    return {
+      triggerType,
+      receivedCount,
+      expectedCount,
+      uniqueReceivedCount,
+      duplicateCount,
+    };
   });
 
   const receivedCount = deliveryPerTrigger.reduce((sum, t) => sum + t.receivedCount, 0);
+  const uniqueReceivedCount = deliveryPerTrigger.reduce(
+    (sum, t) => sum + t.uniqueReceivedCount,
+    0
+  );
+  const duplicateCount = deliveryPerTrigger.reduce(
+    (sum, t) => sum + t.duplicateCount,
+    0
+  );
 
+  // At-least-once delivery: rate = % of expected events that were delivered at least once.
+  // We use uniqueReceivedCount (deduped by entityId) so duplicates do not reduce the rate.
   let deliveryRate: number | null = null;
   let deliveryStatus: SloStatus = 'insufficient_data';
   if (expectedCount > 0) {
-    deliveryRate = Math.min((receivedCount / expectedCount) * 100, 100);
+    const atLeastOnceDelivered = Math.min(uniqueReceivedCount, expectedCount);
+    deliveryRate = Math.min((atLeastOnceDelivered / expectedCount) * 100, 100);
     deliveryStatus = deliveryRate >= DELIVERY_THRESHOLD_PERCENT ? 'met' : 'breached';
   }
 
@@ -188,6 +201,8 @@ metricsApi.get('/slo', async (c) => {
       currentRate: deliveryRate,
       expectedCount,
       receivedCount,
+      uniqueReceivedCount,
+      duplicateCount,
       perTrigger: deliveryPerTrigger,
     },
     windowMs,

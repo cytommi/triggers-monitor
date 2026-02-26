@@ -14,7 +14,10 @@ function formatMs(ms: number | null): string {
 
 type HealthStatus = 'healthy' | 'degraded' | 'unhealthy' | 'no_data';
 
-function getOverallHealth(data: MetricsSummaryResponse | null): {
+function getOverallHealth(
+  data: MetricsSummaryResponse | null,
+  sloData: SloReportResponse | null
+): {
   status: HealthStatus;
   activeTriggers: number;
   totalEvents: number;
@@ -27,13 +30,20 @@ function getOverallHealth(data: MetricsSummaryResponse | null): {
   const p95Values = active
     .map((t) => t.latency.p95)
     .filter((v): v is number => v !== null);
-
   const maxP95 = p95Values.length > 0 ? Math.max(...p95Values) : null;
 
+  // Prefer SLO status for the label so "Healthy" matches "SLOs Met" (p99 < 1 min, delivery at-least-once).
+  const slo = sloMetCount(sloData);
   let status: HealthStatus = 'healthy';
-  if (maxP95 !== null && maxP95 >= 2000) status = 'unhealthy';
-  else if (maxP95 !== null && maxP95 >= 500) status = 'degraded';
-  else if (active.length === 0) status = 'no_data';
+  if (slo.hasData) {
+    if (slo.met === slo.total) status = 'healthy';
+    else status = 'unhealthy';
+  } else {
+    // No SLO data yet: fall back to p95 heuristic.
+    if (maxP95 !== null && maxP95 >= 2000) status = 'unhealthy';
+    else if (maxP95 !== null && maxP95 >= 500) status = 'degraded';
+    else if (active.length === 0) status = 'no_data';
+  }
 
   return { status, activeTriggers: active.length, totalEvents, p95: maxP95 };
 }
@@ -97,7 +107,7 @@ export const Splash = () => {
     void fetchData();
   }, [fetchData]);
 
-  const health = getOverallHealth(data);
+  const health = getOverallHealth(data, sloData);
   const cfg = STATUS_CONFIG[health.status];
 
   return (

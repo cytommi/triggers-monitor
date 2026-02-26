@@ -1,26 +1,25 @@
 export const TRIGGER_TYPES = [
   'onAppInstall',
   'onAppUpgrade',
-  'onAutomoderatorFilterComment',
-  'onAutomoderatorFilterPost',
-  'onCommentCreate',
-  'onCommentDelete',
-  'onCommentReport',
-  'onCommentSubmit',
-  'onCommentUpdate',
-  'onModAction',
-  'onModMail',
+  'onPostSubmit',
   'onPostCreate',
   'onPostDelete',
-  'onPostFlairUpdate',
-  'onPostNsfwUpdate',
-  'onPostReport',
-  'onPostSpoilerUpdate',
-  'onPostSubmit',
-  'onPostUpdate',
+  'onCommentSubmit',
+  'onCommentCreate',
+  'onCommentDelete',
 ] as const;
 
 export type TriggerType = (typeof TRIGGER_TYPES)[number];
+
+/** Create/submit/delete trigger types used by the probe (no app lifecycle). */
+export const PROBE_TRIGGER_TYPES: TriggerType[] = [
+  'onPostSubmit',
+  'onPostCreate',
+  'onPostDelete',
+  'onCommentSubmit',
+  'onCommentCreate',
+  'onCommentDelete',
+];
 
 export type MetricRecord = {
   triggerType: TriggerType;
@@ -29,6 +28,8 @@ export type MetricRecord = {
   payloadBytes: number;
   success: boolean;
   isSynthetic: boolean;
+  /** Post or comment ID when present; used to detect duplicate delivery of the same event. */
+  entityId?: string | null;
 };
 
 export type TriggerSummary = {
@@ -85,10 +86,20 @@ export type SloReport = {
   delivery: {
     status: SloStatus;
     target: '99.99% at-least once';
+    /** At-least-once delivery rate: % of expected events delivered at least once (duplicates not counted against). */
     currentRate: number | null;
     expectedCount: number;
     receivedCount: number;
-    perTrigger: { triggerType: TriggerType; receivedCount: number; expectedCount: number }[];
+    /** Unique deliveries (deduped by entityId); used for rate. Duplicate delivery = received - uniqueReceived. */
+    uniqueReceivedCount: number;
+    duplicateCount: number;
+    perTrigger: {
+      triggerType: TriggerType;
+      receivedCount: number;
+      expectedCount: number;
+      uniqueReceivedCount: number;
+      duplicateCount: number;
+    }[];
   };
   windowMs: number;
 };

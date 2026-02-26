@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import type { TaskRequest, TaskResponse } from '@devvit/web/server';
-import { context, reddit, scheduler } from '@devvit/web/server';
-import { TRIGGER_TYPES } from '../../shared/metrics';
+import { reddit, scheduler } from '@devvit/web/server';
+import { TRIGGER_TYPES, PROBE_TRIGGER_TYPES } from '../../shared/metrics';
 import type { TriggerType } from '../../shared/metrics';
 import {
   markSyntheticEvent,
@@ -11,20 +11,6 @@ import {
   cleanupProbeExpected,
 } from '../core/metrics';
 
-const PROBE_TRIGGER_TYPES: TriggerType[] = [
-  'onPostSubmit',
-  'onPostCreate',
-  'onPostUpdate',
-  'onPostFlairUpdate',
-  'onPostReport',
-  'onPostDelete',
-  'onCommentSubmit',
-  'onCommentCreate',
-  'onCommentUpdate',
-  'onCommentReport',
-  'onCommentDelete',
-];
-
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const schedulerRoutes = new Hono();
@@ -33,94 +19,53 @@ schedulerRoutes.post('/probe-triggers', async (c) => {
   await c.req.json<TaskRequest>();
   console.log(`[probe-triggers] Starting probe at ${new Date().toISOString()}`);
 
+  const perTrigger: Partial<Record<TriggerType, number>> = {};
+  for (const tt of PROBE_TRIGGER_TYPES) {
+    perTrigger[tt] = 0;
+  }
+
+  let createPathPostId: string | null = null;
+  let createPathCommentId: string | null = null;
+
   try {
-    const post = await reddit.submitCustomPost({
+    // --- Create path: new post + new comment, then cleanup (delete) ---
+    const createPost = await reddit.submitCustomPost({
       title: `[PROBE] ${Date.now()}`,
     });
-
-    await markSyntheticEvent(post.id, String(Date.now()));
-
-    // onPostSubmit + onPostCreate = 2
-    const perTrigger: Partial<Record<TriggerType, number>> = {};
-    for (const tt of PROBE_TRIGGER_TYPES) {
-      perTrigger[tt] = 0;
-    }
-    perTrigger['onPostSubmit'] = 1;
-    perTrigger['onPostCreate'] = 1;
-
-    const fullPost = await reddit.getPostById(post.id as `t3_${string}`);
-
-    try {
-      await fullPost.edit({ text: `[PROBE] updated ${Date.now()}` });
-      perTrigger['onPostUpdate']!++;
-    } catch (e) {
-      console.error('[probe-triggers] Failed to edit probe post:', e);
-    }
-
-    try {
-      await reddit.setPostFlair({
-        postId: post.id as `t3_${string}`,
-        subredditName: context.subredditName!,
-        text: 'PROBE',
-      });
-      perTrigger['onPostFlairUpdate']!++;
-    } catch (e) {
-      console.error('[probe-triggers] Failed to set probe post flair:', e);
-    }
-
-    try {
-      await reddit.report(fullPost, { reason: 'PROBE' });
-      perTrigger['onPostReport']!++;
-    } catch (e) {
-      console.error('[probe-triggers] Failed to report probe post:', e);
-    }
-
-    // onPostDelete will fire during cleanup
+    createPathPostId = createPost.id;
+    await markSyntheticEvent(createPost.id, String(Date.now()));
+    perTrigger['onPostSubmit']!++;
+    perTrigger['onPostCreate']!++;
     perTrigger['onPostDelete']!++;
 
-    let commentId: string | null = null;
     try {
-      const comment = await reddit.submitComment({
-        id: post.id,
+      const createComment = await reddit.submitComment({
+        id: createPost.id,
         text: `[PROBE] ${Date.now()}`,
       });
-      commentId = comment.id;
-      await markSyntheticEvent(comment.id, String(Date.now()));
+      createPathCommentId = createComment.id;
+      await markSyntheticEvent(createComment.id, String(Date.now()));
       perTrigger['onCommentSubmit']!++;
       perTrigger['onCommentCreate']!++;
-
-      const fullComment = await reddit.getCommentById(comment.id as `t1_${string}`);
-
-      try {
-        await fullComment.edit({ text: `[PROBE] updated ${Date.now()}` });
-        perTrigger['onCommentUpdate']!++;
-      } catch (e) {
-        console.error('[probe-triggers] Failed to edit probe comment:', e);
-      }
-
-      try {
-        await reddit.report(fullComment, { reason: 'PROBE' });
-        perTrigger['onCommentReport']!++;
-      } catch (e) {
-        console.error('[probe-triggers] Failed to report probe comment:', e);
-      }
-
-      // onCommentDelete will fire during cleanup
       perTrigger['onCommentDelete']!++;
     } catch (commentError) {
-      console.error('[probe-triggers] Failed to create probe comment:', commentError);
+      console.error('[probe-triggers] Failed to create probe comment (create path):', commentError);
     }
 
     const expectedTriggerCount = Object.values(perTrigger).reduce((s, n) => s + n, 0);
     await recordProbeExpected(expectedTriggerCount, perTrigger);
 
-    await scheduler.runJob({
-      name: 'probe-cleanup',
-      data: { postId: post.id, commentId: commentId ?? '' },
-      runAt: new Date(Date.now() + 30_000),
-    });
+    if (createPathPostId) {
+      await scheduler.runJob({
+        name: 'probe-cleanup',
+        data: { postId: createPathPostId, commentId: createPathCommentId ?? '' },
+        runAt: new Date(Date.now() + 30_000),
+      });
+    }
 
-    console.log(`[probe-triggers] Probe created: post=${post.id}, comment=${commentId}, expected=${expectedTriggerCount}`);
+    console.log(
+      `[probe-triggers] Probe done: createPath post=${createPathPostId}, comment=${createPathCommentId}, expected=${expectedTriggerCount}`
+    );
   } catch (error) {
     console.error('[probe-triggers] Failed to create probe:', error);
   }

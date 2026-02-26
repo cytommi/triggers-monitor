@@ -3,7 +3,6 @@ import type { Context as HonoContext } from 'hono';
 import type { TriggerResponse } from '@devvit/web/shared';
 import type { TriggerType, MetricRecord } from '../../shared/metrics';
 import { recordMetric, isSyntheticEvent } from '../core/metrics';
-import { createPost } from '../core/post';
 
 export const triggers = new Hono();
 
@@ -27,38 +26,6 @@ const extractDeletedAtTimestamp: TimestampExtractor = (body) => {
   return null;
 };
 
-const extractModActionTimestamp: TimestampExtractor = (body) => {
-  if (body.actionedAt != null) {
-    const parsed = Date.parse(String(body.actionedAt));
-    return isNaN(parsed) ? null : parsed;
-  }
-  return null;
-};
-
-const extractModMailTimestamp: TimestampExtractor = (body) => {
-  if (body.createdAt != null) {
-    const parsed = Date.parse(String(body.createdAt));
-    return isNaN(parsed) ? null : parsed;
-  }
-  return null;
-};
-
-const extractAutomodPostTimestamp: TimestampExtractor = (body) => {
-  if (body.removedAt != null) {
-    const parsed = Date.parse(String(body.removedAt));
-    return isNaN(parsed) ? null : parsed;
-  }
-  return extractPostTimestamp(body);
-};
-
-const extractAutomodCommentTimestamp: TimestampExtractor = (body) => {
-  if (body.removedAt != null) {
-    const parsed = Date.parse(String(body.removedAt));
-    return isNaN(parsed) ? null : parsed;
-  }
-  return extractCommentTimestamp(body);
-};
-
 const noTimestamp: TimestampExtractor = () => null;
 
 type TriggerConfig = {
@@ -70,29 +37,8 @@ type TriggerConfig = {
 };
 
 const TRIGGER_CONFIGS: TriggerConfig[] = [
-  {
-    triggerType: 'onAppInstall',
-    route: '/on-app-install',
-    extractTimestamp: noTimestamp,
-    onEvent: async () => {
-      await createPost();
-    },
-  },
-  {
-    triggerType: 'onAppUpgrade',
-    route: '/on-app-upgrade',
-    extractTimestamp: noTimestamp,
-  },
-  {
-    triggerType: 'onAutomoderatorFilterComment',
-    route: '/on-automod-filter-comment',
-    extractTimestamp: extractAutomodCommentTimestamp,
-  },
-  {
-    triggerType: 'onAutomoderatorFilterPost',
-    route: '/on-automod-filter-post',
-    extractTimestamp: extractAutomodPostTimestamp,
-  },
+  { triggerType: 'onAppInstall', route: '/on-app-install', extractTimestamp: noTimestamp },
+  { triggerType: 'onAppUpgrade', route: '/on-app-upgrade', extractTimestamp: noTimestamp },
   {
     triggerType: 'onCommentCreate',
     route: '/on-comment-create',
@@ -106,33 +52,10 @@ const TRIGGER_CONFIGS: TriggerConfig[] = [
     syntheticIdField: 'commentId',
   },
   {
-    triggerType: 'onCommentReport',
-    route: '/on-comment-report',
-    extractTimestamp: extractCommentTimestamp,
-    syntheticIdField: 'comment',
-  },
-  {
     triggerType: 'onCommentSubmit',
     route: '/on-comment-submit',
     extractTimestamp: extractCommentTimestamp,
     syntheticIdField: 'comment',
-  },
-  {
-    triggerType: 'onCommentUpdate',
-    route: '/on-comment-update',
-    extractTimestamp: extractCommentTimestamp,
-    syntheticIdField: 'comment',
-  },
-  {
-    triggerType: 'onModAction',
-    route: '/on-mod-action',
-    extractTimestamp: extractModActionTimestamp,
-    syntheticIdField: 'target',
-  },
-  {
-    triggerType: 'onModMail',
-    route: '/on-mod-mail',
-    extractTimestamp: extractModMailTimestamp,
   },
   {
     triggerType: 'onPostCreate',
@@ -147,38 +70,8 @@ const TRIGGER_CONFIGS: TriggerConfig[] = [
     syntheticIdField: 'postId',
   },
   {
-    triggerType: 'onPostFlairUpdate',
-    route: '/on-post-flair-update',
-    extractTimestamp: extractPostTimestamp,
-    syntheticIdField: 'post',
-  },
-  {
-    triggerType: 'onPostNsfwUpdate',
-    route: '/on-post-nsfw-update',
-    extractTimestamp: extractPostTimestamp,
-    syntheticIdField: 'post',
-  },
-  {
-    triggerType: 'onPostReport',
-    route: '/on-post-report',
-    extractTimestamp: extractPostTimestamp,
-    syntheticIdField: 'post',
-  },
-  {
-    triggerType: 'onPostSpoilerUpdate',
-    route: '/on-post-spoiler-update',
-    extractTimestamp: extractPostTimestamp,
-    syntheticIdField: 'post',
-  },
-  {
     triggerType: 'onPostSubmit',
     route: '/on-post-submit',
-    extractTimestamp: extractPostTimestamp,
-    syntheticIdField: 'post',
-  },
-  {
-    triggerType: 'onPostUpdate',
-    route: '/on-post-update',
     extractTimestamp: extractPostTimestamp,
     syntheticIdField: 'post',
   },
@@ -230,23 +123,13 @@ for (const config of TRIGGER_CONFIGS) {
         eventTimestamp
       );
 
-      const LATENCY_SLO_MS = 60_000;
-      if (
-        config.triggerType === 'onModAction' &&
-        dispatchLatencyMs !== null &&
-        dispatchLatencyMs >= LATENCY_SLO_MS
-      ) {
-        console.warn('[onModAction] SLO exceeded:', {
-          dispatchLatencyMs,
-          actionedAt: eventTimestamp ?? null,
-          modAction: body,
-        });
-      }
-
       if (config.onEvent) {
         await config.onEvent(body);
       }
 
+      const entityId = config.syntheticIdField
+        ? extractEntityId(body, config.syntheticIdField)
+        : null;
       const metric: MetricRecord = {
         triggerType: config.triggerType,
         timestamp: entryTime,
@@ -254,6 +137,7 @@ for (const config of TRIGGER_CONFIGS) {
         payloadBytes,
         success: true,
         isSynthetic,
+        entityId: entityId ?? undefined,
       };
 
       await recordMetric(metric);
